@@ -4,6 +4,8 @@ import threading
 from telethon import TelegramClient, events
 import asyncio
 import hashlib
+import re
+from telethon.tl.types import MessageEntityUrl, MessageEntityTextUrl
 
 # --- 1. Render Dummy Server ---
 class handler(BaseHTTPRequestHandler):
@@ -40,6 +42,22 @@ def get_member_identity(user):
     unique_suffix = hashlib.md5(str(user.id).encode()).hexdigest()[:4].upper()
     return f"Member_{clean_name}_{unique_suffix}"
 
+# Link detect karne ka regex (http, www, t.me, aur domain jaise abc.com)
+LINK_REGEX = re.compile(
+    r"(https?://|ftp://|www\.|t\.me/|telegram\.(me|dog)/|tg://"
+    r"|\b[a-z0-9-]+\.(com|net|org|in|io|me|co|xyz|info|live|app|link|ly|gg|site|online|shop|store|top|club|vip|biz|us|uk|ru|cc|tv|to)\b)",
+    re.IGNORECASE,
+)
+
+def has_link(message):
+    # 1. Telegram entities (clickable link / hidden hyperlink)
+    for ent in (message.entities or []):
+        if isinstance(ent, (MessageEntityUrl, MessageEntityTextUrl)):
+            return True
+    # 2. Plain text regex check (raw_text = markdown ke bina)
+    text = message.raw_text or ""
+    return bool(LINK_REGEX.search(text))
+
 @client.on(events.NewMessage(chats=target_groups))
 async def handler(event):
     if not event.sender_id:
@@ -62,20 +80,27 @@ async def handler(event):
         sender = await event.get_sender()
         user_identity = get_member_identity(sender)
         msg_text = event.text
+        link_found = has_link(event.message)
         try:
             # Check permissions for other admins in group
             perms = await client.get_permissions(event.chat_id, event.sender_id)
             if perms.is_admin or perms.is_creator:
                 return
 
+            # LINK wala message: sirf delete karo, repost/convert NAHI karna
+            if link_found:
+                await event.delete()
+                return
+
             await event.delete()
             # Format: 👤 Member_RAJ_B1C2: Hi
-            await client.send_message(event.chat_id, f"👤 **{user_identity}:**\n\n{msg_text}")
+            await client.send_message(event.chat_id, f"👤 **{user_identity}:**\n\n{msg_text}", link_preview=False)
         except Exception as e:
-            # Error hone par anonymous bhej dena (Safety)
+            # Error hone par: link ho to sirf delete, warna anonymous bhej dena (Safety)
             try:
                 await event.delete()
-                await client.send_message(event.chat_id, f"👤 **{user_identity}:**\n\n{msg_text}")
+                if not link_found:
+                    await client.send_message(event.chat_id, f"👤 **{user_identity}:**\n\n{msg_text}", link_preview=False)
             except: pass
 
 async def main():
